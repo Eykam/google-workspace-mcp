@@ -5,11 +5,17 @@
  */
 
 import { google, sheets_v4, drive_v3 } from 'googleapis';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import * as path from 'node:path';
 import { AuthManager } from '../auth/AuthManager';
 import { logToFile } from '../utils/logger';
 import { extractDocId } from '../utils/IdUtils';
-import { gaxiosOptions } from '../utils/GaxiosConfig';
+import { gaxiosOptions, mediaUploadOptions } from '../utils/GaxiosConfig';
 import { buildDriveSearchQuery, MIME_TYPES } from '../utils/DriveQueryBuilder';
+
+const XLSX_MIME =
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 export class SheetsService {
   constructor(private authManager: AuthManager) {}
@@ -297,6 +303,142 @@ export class SheetsService {
         error instanceof Error ? error.message : String(error);
       logToFile(
         `[SheetsService] Error during sheets.getMetadata: ${errorMessage}`,
+      );
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: JSON.stringify({ error: errorMessage }),
+          },
+        ],
+      };
+    }
+  };
+
+  /**
+   * Uploads a local .xlsx and lets Drive convert it into a native Google
+   * Sheet. Formulas, formatting, frozen panes and tabs survive the conversion,
+   * which the read-only Sheets scope could not write cell by cell.
+   */
+  public importXlsx = async ({
+    localPath,
+    title,
+    parentId,
+  }: {
+    localPath: string;
+    title?: string;
+    parentId?: string;
+  }) => {
+    logToFile(`[SheetsService] Importing xlsx from ${localPath}`);
+    try {
+      const stats = await stat(localPath);
+      if (!stats.isFile()) {
+        throw new Error(`Not a file: ${localPath}`);
+      }
+      const drive = await this.getDriveClient();
+      const res = await drive.files.create(
+        {
+          requestBody: {
+            name: title || path.basename(localPath, path.extname(localPath)),
+            mimeType: MIME_TYPES.SPREADSHEET,
+            ...(parentId ? { parents: [parentId] } : {}),
+          },
+          media: {
+            mimeType: XLSX_MIME,
+            body: createReadStream(localPath),
+          },
+          supportsAllDrives: true,
+          fields: 'id,name,webViewLink',
+        },
+        mediaUploadOptions,
+      );
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: JSON.stringify({
+              spreadsheetId: res.data.id,
+              title: res.data.name,
+              url:
+                res.data.webViewLink ||
+                `https://docs.google.com/spreadsheets/d/${res.data.id}/edit`,
+              bytesUploaded: stats.size,
+            }),
+          },
+        ],
+      };
+    } catch (error) {
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
+      logToFile(
+        `[SheetsService] Error during sheets.importXlsx: ${errorMessage}`,
+      );
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: JSON.stringify({ error: errorMessage }),
+          },
+        ],
+      };
+    }
+  };
+
+  /**
+   * Replaces the content of an existing spreadsheet from a local .xlsx while
+   * keeping the same file id, so links already shared stay valid.
+   *
+   * This overwrites every tab. Hand edits made in Sheets are lost, so treat
+   * the local builder as the source of truth.
+   */
+  public updateFromXlsx = async ({
+    spreadsheetId,
+    localPath,
+  }: {
+    spreadsheetId: string;
+    localPath: string;
+  }) => {
+    logToFile(`[SheetsService] Replacing ${spreadsheetId} from ${localPath}`);
+    try {
+      const id = extractDocId(spreadsheetId) || spreadsheetId;
+      const stats = await stat(localPath);
+      if (!stats.isFile()) {
+        throw new Error(`Not a file: ${localPath}`);
+      }
+      const drive = await this.getDriveClient();
+      const res = await drive.files.update(
+        {
+          fileId: id,
+          media: {
+            mimeType: XLSX_MIME,
+            body: createReadStream(localPath),
+          },
+          supportsAllDrives: true,
+          fields: 'id,name,webViewLink,modifiedTime',
+        },
+        mediaUploadOptions,
+      );
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: JSON.stringify({
+              spreadsheetId: res.data.id,
+              title: res.data.name,
+              url:
+                res.data.webViewLink ||
+                `https://docs.google.com/spreadsheets/d/${res.data.id}/edit`,
+              modifiedTime: res.data.modifiedTime,
+              bytesUploaded: stats.size,
+            }),
+          },
+        ],
+      };
+    } catch (error) {
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
+      logToFile(
+        `[SheetsService] Error during sheets.updateFromXlsx: ${errorMessage}`,
       );
       return {
         content: [
