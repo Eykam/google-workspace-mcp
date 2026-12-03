@@ -592,6 +592,45 @@ async function main() {
   );
 
   server.registerTool(
+    'sheets.importXlsx',
+    {
+      description:
+        'Uploads a local .xlsx file to Drive and converts it into a native Google Sheets spreadsheet, keeping its tabs, formulas and formatting. Returns the spreadsheet id and URL.',
+      inputSchema: {
+        localPath: z
+          .string()
+          .describe('Absolute local path to the .xlsx file.'),
+        title: z
+          .string()
+          .optional()
+          .describe('Title for the spreadsheet. Defaults to the file name.'),
+        parentId: z
+          .string()
+          .optional()
+          .describe('Optional Drive folder id to create the file in.'),
+      },
+    },
+    sheetsService.importXlsx,
+  );
+
+  server.registerTool(
+    'sheets.updateFromXlsx',
+    {
+      description:
+        'Replaces the content of an existing Google Sheets spreadsheet from a local .xlsx file, keeping the same spreadsheet id and URL. Overwrites every tab, so any hand edits made in Sheets are lost.',
+      inputSchema: {
+        spreadsheetId: z
+          .string()
+          .describe('The ID or URL of the spreadsheet to replace.'),
+        localPath: z
+          .string()
+          .describe('Absolute local path to the .xlsx file.'),
+      },
+    },
+    sheetsService.updateFromXlsx,
+  );
+
+  server.registerTool(
     'drive.search',
     {
       description:
